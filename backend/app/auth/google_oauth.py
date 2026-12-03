@@ -60,11 +60,20 @@ def try_get_credentials_silent(
     token_path: Path,
     scopes: list[str] = SCOPES,
 ) -> Credentials | None:
-    """Load + silently refresh only. Returns None if interactive consent would be required."""
+    """Load + silently refresh only. Returns None if interactive consent would be required -
+    and also None, rather than raising, if the token file is unreadable or the refresh call
+    itself fails (e.g. a revoked/dead refresh token, exactly what happens after ~7 days in
+    OAuth consent screen "Testing" status). This is called from the server's startup path
+    (see app/main.py's lifespan) with no try/except around it - without the guard here, a dead
+    token would crash the whole app at startup instead of degrading to the intended
+    `needs_auth` state that /api/health is supposed to report."""
     if not token_path.exists():
         return None
-    creds = Credentials.from_authorized_user_file(str(token_path), scopes)
-    if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-        token_path.write_text(creds.to_json())
+    try:
+        creds = Credentials.from_authorized_user_file(str(token_path), scopes)
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+            token_path.write_text(creds.to_json())
+    except Exception:
+        return None
     return creds if creds and creds.valid else None
