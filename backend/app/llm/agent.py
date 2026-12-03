@@ -1,37 +1,38 @@
-"""Builds the LangGraph tool-calling agent.
+"""Builds the LangChain tool-calling agent.
 
-This is the piece to be able to explain in an interview, not just invoke. In short, what
-`create_react_agent` compiles is a small StateGraph implementing the ReAct pattern:
+This is the piece to be able to explain in an interview, not just invoke. `create_agent` (from
+`langchain.agents` - the successor to the now-deprecated `langgraph.prebuilt.create_react_agent`,
+migrated here after catching the deprecation live while reading this file) still compiles down
+to a LangGraph StateGraph implementing the ReAct pattern underneath:
 
   state:  {"messages": list[BaseMessage]}, with an *append* reducer (every node adds to it).
   nodes:  "agent" (calls model.bind_tools(tools).invoke(messages), appends the AIMessage)
           "tools" (executes every ToolCall on the last AIMessage, appends one ToolMessage each -
                    this is how >1 simultaneous tool call in a turn is handled, no special case)
   edges:  agent -> (tool_calls present? "tools" : END); tools -> agent  (closes the loop)
-  safety: no custom "max iterations" - LangGraph's own recursion_limit (default 25 super-steps)
-          raises if the graph never reaches END.
+  safety: no custom "max iterations" - the graph's own recursion_limit (default 25 super-steps)
+          raises if it never reaches END.
   state persistence: the checkpointer serializes {"messages": [...]} after every super-step,
           keyed by `thread_id` - that's what makes conversation history survive across separate
           /api/chat calls and process restarts.
 
-`prompt` is a callable, not a static string, specifically so the current date/time and the full
-memory.md content can be injected fresh on every turn WITHOUT being appended into the persisted
-message history (which would otherwise accumulate a duplicate system message every turn).
-
-Memory is intentionally dumb here: `read_memory()` just returns the whole file's content, no
-query/retrieval involved (see app/memory/memory_file.py). The model decides itself whether to add
-to it, via the `remember` tool in app/llm/tools.py - there's no separate background extraction
-step reading over the conversation after the fact.
+What changed in the migration: the old `prompt=<callable>` kwarg (a plain function LangGraph
+called directly) is gone from `create_agent`'s signature entirely - it's been replaced by an
+`AgentMiddleware` system. `@dynamic_prompt` is the library's own convenience wrapper for exactly
+our use case: a function that returns the system prompt string, re-run on every model call via a
+`wrap_model_call` hook, rather than a bare callable LangGraph invoked directly. Functionally
+identical outcome for us - the prompt is still rebuilt fresh every turn (current date/time + the
+full memory.md content) and still never gets written into the persisted message history.
 """
 from __future__ import annotations
 
 import datetime as dt
 
+from langchain.agents import create_agent
+from langchain.agents.middleware import ModelRequest, dynamic_prompt
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import SystemMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.prebuilt import create_react_agent
 
 from app.memory.memory_file import read_memory
 
@@ -48,30 +49,30 @@ SYSTEM_PERSONA = (
 )
 
 
+@dynamic_prompt
+def _build_system_prompt(request: ModelRequest) -> str:
+    now = dt.datetime.now().astimezone()
+    system_text = (
+        SYSTEM_PERSONA
+        + f"\n\nCurrent date and time: {now.isoformat()} "
+        + f"({now.strftime('%A, %B %d, %Y, %I:%M %p %Z')})."
+    )
+
+    memory_text = read_memory()
+    if memory_text:
+        system_text += "\n\n" + memory_text
+
+    return system_text
+
+
 def build_agent(
     model: BaseChatModel,
     tools: list,
     checkpointer: BaseCheckpointSaver,
 ) -> CompiledStateGraph:
-    def build_prompt(state: dict) -> list:
-        messages = state["messages"]
-
-        now = dt.datetime.now().astimezone()
-        system_text = (
-            SYSTEM_PERSONA
-            + f"\n\nCurrent date and time: {now.isoformat()} "
-            + f"({now.strftime('%A, %B %d, %Y, %I:%M %p %Z')})."
-        )
-
-        memory_text = read_memory()
-        if memory_text:
-            system_text += "\n\n" + memory_text
-
-        return [SystemMessage(content=system_text), *messages]
-
-    return create_react_agent(
+    return create_agent(
         model,
         tools,
-        prompt=build_prompt,
+        middleware=[_build_system_prompt],
         checkpointer=checkpointer,
     )
