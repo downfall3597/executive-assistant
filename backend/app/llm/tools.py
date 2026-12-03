@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from langchain_core.tools import tool
 
+from app.memory.memory_file import append_memory_note
 from app.services.calendar_service import CalendarService, CalendarServiceError
 from app.services.gmail_service import GmailService, GmailServiceError
 
@@ -149,6 +150,15 @@ def build_tools(calendar_service: CalendarService, gmail_service: GmailService) 
         except GmailServiceError as e:
             return {"error": str(e)}
 
+    @tool
+    def remember(note: str) -> dict:
+        """Save a durable fact worth remembering across future conversations - e.g. a stated
+        preference, a contact's details, a recurring commitment. Only call this for things
+        actually worth keeping long-term, and check the memory already shown to you in the
+        system prompt first so you don't save an obvious duplicate."""
+        append_memory_note(note)
+        return {"saved": True}
+
     return [
         list_events,
         get_event,
@@ -157,6 +167,7 @@ def build_tools(calendar_service: CalendarService, gmail_service: GmailService) 
         delete_event,
         search_emails,
         get_email,
+        remember,
         send_email,
         create_email_draft,
         archive_email,

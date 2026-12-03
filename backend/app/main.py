@@ -21,20 +21,13 @@ from app.api import routes_brief, routes_chat, routes_health
 from app.auth.google_oauth import try_get_credentials_silent
 from app.brief.scheduler import start_scheduler
 from app.config import PROJECT_ROOT, settings
-from app.db import connection
 from app.llm.agent import build_agent
 from app.llm.model_factory import get_chat_model
 from app.llm.tools import build_tools
-from app.memory.retrieval import format_context_for_prompt, retrieve_context
 from app.services.calendar_service import CalendarService
 from app.services.gmail_service import GmailService
 
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
-
-
-def get_memory_context(query_text: str) -> str:
-    with connection() as conn:
-        return format_context_for_prompt(retrieve_context(conn, query_text))
 
 
 @asynccontextmanager
@@ -56,9 +49,7 @@ async def lifespan(app: FastAPI):
         tools = build_tools(calendar_service, gmail_service)
         model = get_chat_model()
         app.state.model = model
-        app.state.agent = build_agent(
-            model, tools, checkpointer, get_memory_context=get_memory_context
-        )
+        app.state.agent = build_agent(model, tools, checkpointer)
         scheduler = start_scheduler(model, calendar_service, gmail_service)
     else:
         app.state.model = None

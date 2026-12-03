@@ -8,6 +8,9 @@ Try, in the same session (proves multi-turn tool chaining via the SqliteSaver ch
   you> what's on my calendar today
   you> create a test event called "assistant demo" tomorrow at 2pm for 30 minutes
   you> actually move that to 3pm
+
+And to see memory in action (the agent decides itself whether to call the `remember` tool):
+  you> remember that I prefer afternoon meetings over morning ones
 """
 import sys
 from pathlib import Path
@@ -19,41 +22,14 @@ from langgraph.checkpoint.sqlite import SqliteSaver  # noqa: E402
 
 from app.auth.google_oauth import get_credentials  # noqa: E402
 from app.config import settings  # noqa: E402
-from app.db import connection  # noqa: E402
 from app.llm.agent import build_agent  # noqa: E402
 from app.llm.message_utils import extract_text  # noqa: E402
 from app.llm.model_factory import get_chat_model  # noqa: E402
 from app.llm.tools import build_tools  # noqa: E402
-from app.memory.extraction import extract_facts  # noqa: E402
-from app.memory.merge import merge_fact  # noqa: E402
-from app.memory.retrieval import format_context_for_prompt, retrieve_context  # noqa: E402
 from app.services.calendar_service import CalendarService  # noqa: E402
 from app.services.gmail_service import GmailService  # noqa: E402
 
 THREAD_ID = "repl-session"
-
-
-def make_get_memory_context():
-    def get_memory_context(query_text: str) -> str:
-        with connection() as conn:
-            facts = retrieve_context(conn, query_text)
-            return format_context_for_prompt(facts)
-
-    return get_memory_context
-
-
-def remember_turn(model, user_text: str, assistant_text: str) -> None:
-    """Extraction + merge after every turn - what makes memory 'update with every interaction'
-    rather than only on Gmail/Calendar ingestion. Synchronous here since this is a script; the
-    FastAPI route runs the same call inside a BackgroundTasks job so it doesn't block the reply.
-    """
-    combined = f"User said: {user_text}\nAssistant replied: {assistant_text}"
-    candidates = extract_facts(model, combined)
-    if not candidates:
-        return
-    with connection() as conn:
-        for candidate in candidates:
-            merge_fact(conn, model, candidate, source="chat", source_ref=None)
 
 
 def main() -> None:
@@ -65,7 +41,7 @@ def main() -> None:
 
     settings.db_path.parent.mkdir(parents=True, exist_ok=True)
     with SqliteSaver.from_conn_string(str(settings.db_path)) as checkpointer:
-        agent = build_agent(model, tools, checkpointer, get_memory_context=make_get_memory_context())
+        agent = build_agent(model, tools, checkpointer)
         config = {"configurable": {"thread_id": THREAD_ID}}
 
         print("Executive assistant REPL. Type 'exit' or Ctrl+C to quit.\n")
@@ -82,10 +58,7 @@ def main() -> None:
                 {"messages": [HumanMessage(content=user_text)]}, config=config
             )
             reply = result["messages"][-1]
-            reply_text = extract_text(reply)
-            print(f"assistant> {reply_text}\n")
-
-            remember_turn(model, user_text, reply_text)
+            print(f"assistant> {extract_text(reply)}\n")
 
 
 if __name__ == "__main__":

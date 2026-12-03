@@ -7,16 +7,13 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-import sqlite3
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.config import settings
 from app.db import connection
 from app.llm.message_utils import extract_text
-from app.memory.extraction import extract_facts
-from app.memory.merge import merge_fact
-from app.memory.store import is_source_ingested, mark_source_ingested
+from app.memory.memory_file import read_memory, rewrite_memory
 from app.services.calendar_service import CalendarService
 from app.services.gmail_service import GmailService
 
@@ -63,19 +60,36 @@ def _collect_todays_contacts(events: list[dict]) -> set[str]:
     return contacts
 
 
-def _ingest_for_memory(
-    conn: sqlite3.Connection, model: BaseChatModel, source: str, items: list[dict], text_fn
-) -> None:
-    """Extraction + merge over today's pulled data, skipping anything already ingested on a
-    prior day's brief run (even if that prior run found zero facts in it) - keeps this bounded
-    to genuinely new items instead of re-spending LLM calls on the same email every morning."""
-    for item in items:
-        ref = item.get("id")
-        if not ref or is_source_ingested(conn, source, ref):
-            continue
-        for candidate in extract_facts(model, text_fn(item)):
-            merge_fact(conn, model, candidate, source=source, source_ref=ref)
-        mark_source_ingested(conn, source, ref)
+def _merge_into_memory(model: BaseChatModel, events: list[dict], top_emails: list[dict]) -> None:
+    """One LLM call: hand the model its own current memory.md plus today's new Calendar/Gmail
+    data, and ask it to return the full updated file. Replaces a separate per-item extraction +
+    dedup algorithm with a single pass where the model does the merging itself, using the
+    existing file as its own context for what's already known - the same principle as the
+    `remember` tool (app/llm/tools.py), just applied to a batch of Gmail/Calendar data instead
+    of one chat turn."""
+    if not events and not top_emails:
+        return
+
+    existing_memory = read_memory()
+    event_lines = [f"- {e.get('summary', '(no title)')}" for e in events]
+    email_lines = [
+        f"- From {m['from']}: \"{m['subject']}\" - {m['body'][:500]}" for m in top_emails
+    ]
+
+    prompt = (
+        "Below is the assistant's current long-term memory file, followed by today's new "
+        "calendar events and emails. Return the FULL updated memory file content (Markdown, "
+        "keep the '# Assistant Memory' header), adding any new durable facts worth keeping "
+        "(preferences, contacts, recurring commitments, important deadlines), updating anything "
+        "the new data contradicts, and leaving everything else unchanged. Skip anything trivial. "
+        "If nothing here is worth adding, return the current memory file unchanged.\n\n"
+        f"--- Current memory ---\n{existing_memory or '(empty)'}\n\n"
+        f"--- Today's calendar events ---\n{chr(10).join(event_lines) or '(none)'}\n\n"
+        f"--- Today's flagged emails ---\n{chr(10).join(email_lines) or '(none)'}\n"
+    )
+    updated = extract_text(model.invoke(prompt)).strip()
+    if updated:
+        rewrite_memory(updated)
 
 
 def _summarize_with_llm(
@@ -130,12 +144,9 @@ def generate_daily_brief(
     content_markdown = _summarize_with_llm(model, events, top_emails, remaining_count)
     generated_at = dt.datetime.now().astimezone().isoformat()
 
+    _merge_into_memory(model, events, top_emails)
+
     with connection() as conn:
-        _ingest_for_memory(conn, model, "calendar", events, lambda e: e.get("summary", ""))
-        _ingest_for_memory(
-            conn, model, "gmail", top_emails,
-            lambda m: f"Subject: {m['subject']}\n{m['body'][:2000]}",
-        )
         conn.execute(
             "INSERT OR REPLACE INTO daily_briefs "
             "(date, content_markdown, generated_at, event_count, email_count) "

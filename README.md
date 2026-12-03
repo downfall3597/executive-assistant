@@ -5,8 +5,9 @@ full CRUD on both, a daily 09:00 brief of the day's key meetings and emails, and
 memory that accumulates important facts and updates with every interaction.
 
 Built with **FastAPI** (backend), **LangChain + LangGraph** (the tool-calling agent, on
-**Gemini**), **SQLite + FTS5** (memory and conversation persistence), **APScheduler** (the daily
-brief job), and a plain **HTML/JS** frontend (no build step).
+**Gemini**), **SQLite** (conversation persistence + daily brief cache), a plain **Markdown file**
+(long-term memory), **APScheduler** (the daily brief job), and a plain **HTML/JS** frontend (no
+build step).
 
 ## Architecture
 
@@ -21,18 +22,18 @@ FastAPI app (backend/app/main.py)
    ├── LangGraph agent (app/llm/) ────────────────┘  (tools call the services directly)
    │        │
    │        ├── Chat model (app/llm/model_factory.py) — Gemini via LangChain, swappable
-   │        ├── Tools (app/llm/tools.py) — @tool-wrapped service methods
+   │        ├── Tools (app/llm/tools.py) — @tool-wrapped service methods, incl. `remember`
    │        └── Checkpointer (SqliteSaver) — conversation state per thread_id
    │
-   ├── Memory system (app/memory/) ──► SQLite (memory_facts + FTS5 index)
+   ├── Memory (app/memory/memory_file.py) ──► data/memory.md (plain text, no index)
    │
    └── Scheduler (app/brief/) ──► fires at 09:00, writes a daily_briefs row
 ```
 
-One SQLite file (`data/assistant.db`) holds three independent pieces of state: the LangGraph
-checkpointer's own tables (conversation history per thread), `memory_facts`/`memory_fts`
-(long-term memory), and `daily_briefs`/`ingested_sources`. They share a file but not a schema —
-`app/db.py` only owns the latter two; the checkpointer manages its own.
+`data/assistant.db` holds two independent pieces of state that happen to share a file but not a
+schema: the LangGraph checkpointer's own tables (conversation history per thread, which
+`app/db.py` never touches) and `daily_briefs` (which `app/db.py` owns). Long-term memory isn't in
+a database at all — it's the single plain-text file `data/memory.md`.
 
 ## Project structure
 
@@ -41,7 +42,7 @@ backend/
   app/
     main.py                   FastAPI app; lifespan wires everything together once at startup
     config.py                 All settings, loaded from .env; normalizes paths to absolute
-    db.py                     SQLite schema for memory_facts / daily_briefs / ingested_sources
+    db.py                     SQLite schema for daily_briefs (the only table this app owns)
     models.py                 Pydantic request/response schemas
     auth/google_oauth.py      OAuth: interactive flow (scripts) vs silent-only (server)
     services/
@@ -53,11 +54,7 @@ backend/
       agent.py                Builds the LangGraph agent - see its docstring for the internals
       message_utils.py        Extracts plain text from provider-specific message content
     memory/
-      store.py                memory_facts CRUD, FTS5 kept in sync via triggers
-      extraction.py           LLM structured-output fact extraction
-      merge.py                Bounded dedup/supersede algorithm
-      retrieval.py             FTS5 keyword retrieval for context injection
-      fts_utils.py              Shared FTS5 query-quoting helper
+      memory_file.py           Read/append/rewrite data/memory.md - no index, no retrieval
     brief/
       generator.py              Pulls today's data, scores importance, summarizes via LLM
       scheduler.py               APScheduler cron (09:00) + startup catch-up
@@ -67,7 +64,6 @@ backend/
     run_oauth_flow.py          One-time interactive Google consent
     verify_calendar.py         Standalone Calendar CRUD smoke test
     verify_gmail.py            Standalone Gmail smoke test
-    verify_memory.py           Standalone memory extraction/merge/retrieval smoke test
     chat_repl.py                Terminal chat loop against the real agent, no web server
   requirements.txt
   .env.example
@@ -75,7 +71,7 @@ frontend/
   index.html                   Brief card + floating chat widget
   static/app.js, style.css
 credentials/                   client_secret.json, token.json (gitignored)
-data/                           assistant.db (gitignored)
+data/                           assistant.db + memory.md (both gitignored - real personal data)
 ```
 
 ## Setup
@@ -141,22 +137,25 @@ static string) so today's actual date/time and relevant memory can be injected w
 the persisted history with a duplicate system message each turn. Full detail is in that file's
 docstring - it's written to double as interview prep.
 
-**Memory** (`app/memory/`): after every chat turn (as a background task, so it doesn't block the
-reply) and during each daily brief run, an LLM call extracts up to 5 durable facts from the text.
-Each candidate is checked against up to 10 similar existing facts (found via FTS5, not a full
-table scan) using `difflib` string similarity: a close match is a duplicate (just bump its
-timestamp), a clear non-match is genuinely new, and the ambiguous middle band gets one LLM call to
-decide duplicate / update / unrelated. On "update," the old fact is soft-superseded, not deleted -
-kept for history but excluded from retrieval. Retrieval is plain FTS5 keyword matching (with a
-small stopword filter) - no embeddings/vector DB, by design (see below).
+**Memory** (`app/memory/memory_file.py`): a single plain-text file, `data/memory.md`, with no
+index and no retrieval step at all. Its whole content is read and injected into the system
+prompt on every turn (see `agent.py`'s `build_prompt`), so the model always sees everything it
+has written down so far. There's no separate background process deciding what's worth
+remembering - the agent itself calls a `remember` tool (`app/llm/tools.py`) mid-conversation when
+*it* judges something durable (a preference, a contact, a commitment), and the tool just appends
+a timestamped line to the file. Because the model sees the full file before deciding to write,
+it has what it needs to avoid obvious duplicates itself - there's no enforced dedup algorithm in
+code, that judgment is delegated to the model (a real trade-off: simpler, but not guaranteed).
 
 **Daily brief** (`app/brief/`): an APScheduler cron job fires at 09:00, plus a startup check that
 generates today's brief immediately if it's missing (so a closed laptop at 9am doesn't mean no
 brief all day). It scores each unread email with a free metadata heuristic (VIP sender or shares
 today's meeting: +3, Gmail-flagged important/starred: +2, urgency keyword in subject: +1, looks
-like bulk mail: -1), summarizes the top ones plus today's events via the LLM, and reuses the
-memory extraction pipeline on the same data so memory stays current without a chat turn. An
-`ingested_sources` table guards against re-extracting the same email/event on a later day's run.
+like bulk mail: -1), summarizes the top ones plus today's events via the LLM, and - separately -
+makes one more LLM call handing the model its own current `memory.md` plus today's new data,
+asking for the full updated file back. That single call does the same job extraction+merge+dedup
+would otherwise need multiple steps for: the model decides what's new, what contradicts something
+existing, and what to leave alone, in one pass, the same way the `remember` tool works for chat.
 
 ## Verification scripts
 
@@ -164,18 +163,24 @@ memory extraction pipeline on the same data so memory stays current without a ch
 |---|---|
 | `verify_calendar.py` | Real Calendar list/create/get/delete round trip |
 | `verify_gmail.py` | Real Gmail list + MIME parsing |
-| `chat_repl.py` | The agent loop + tool calls + multi-turn chaining, from a terminal |
-| `verify_memory.py` | Extraction + dedup/supersede + FTS5 retrieval, against synthetic data in a throwaway DB |
+| `chat_repl.py` | The agent loop + tool calls + multi-turn chaining + the `remember` tool, from a terminal |
 
 ## Design decisions & trade-offs
 
 - **LangGraph's `create_react_agent`, not a hand-rolled loop.** Chosen to demonstrate fluency
   with a widely-used framework; the trade-off is needing to actually understand its internals
   (see "How it works" above) rather than code you wrote line-by-line.
-- **SQLite + FTS5 for memory, not a vector DB.** At this scale (one user, low hundreds/thousands
-  of facts), keyword/stem matching on short factual statements is a good fit and avoids an
-  embeddings API cost+latency per fact plus an extra service to run locally. Flagged as the
-  natural v2 upgrade if paraphrase-heavy matching ever becomes a real problem.
+- **A plain Markdown file for memory, not a database.** Earlier versions of this used SQLite +
+  FTS5 for keyword search over individual facts; that raised its own question (why not a vector
+  DB?) and needed a real explanation either way. The simpler design sidesteps the question
+  entirely: there's no search at all, the model just reads the whole file every turn and decides
+  for itself what's already covered. It also moves the "is this a duplicate?" decision from a
+  hand-written algorithm (string-similarity thresholds, an ambiguous middle band needing an extra
+  LLM call) to the one thing already good at this judgment call - the model itself, with the
+  current file in front of it. The real trade-off: this doesn't scale forever. Once the file
+  gets large enough that re-reading all of it every turn is slow or dilutes the model's
+  attention, that's the point to add retrieval back - it was removed for simplicity at this
+  scale, not because retrieval is wrong in general.
 - **Gmail "delete" = move to Trash, not permanent delete.** `gmail.modify` (the scope actually
   requested) covers trash/archive/label/send/draft - everything needed - without requesting the
   much broader `https://mail.google.com/` scope that permanent deletion requires.
@@ -192,7 +197,10 @@ memory extraction pipeline on the same data so memory stays current without a ch
   multi-conversation UI.
 - No confirmation step before destructive actions (delete event, trash email, send email execute
   immediately once the model decides to call the tool).
-- No vector/embedding-based semantic memory.
+- No retrieval/search over memory at all - the whole `memory.md` file is read every turn, which
+  stops scaling once it grows large (no pagination, no size cap, no eviction).
+- No enforced dedup on memory writes - the `remember` tool just appends; avoiding duplicates
+  relies on the model noticing it already wrote something similar, not on code that guarantees it.
 - No production hardening (HTTPS, auth, rate limiting) - this is a local, single-user app bound
   to `localhost`.
 - True permanent Gmail deletion isn't exposed as a tool (see above).
