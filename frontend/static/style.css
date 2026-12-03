@@ -138,7 +138,13 @@ h1 {
   font-size: 1.1rem;
 }
 
-.chat-close {
+.chat-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-icon-btn {
   background: none;
   border: none;
   color: #fff;
@@ -148,7 +154,7 @@ h1 {
   padding: 2px 6px;
 }
 
-.chat-close:hover {
+.chat-icon-btn:hover {
   opacity: 1;
 }
 

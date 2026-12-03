@@ -1,4 +1,4 @@
-const CONVERSATION_ID = "default";
+const CONVERSATION_ID_KEY = "ea_conversation_id";
 const BRIEF_POLL_MS = 60000;
 const HISTORY_KEY = "ea_chat_history_v1";
 const WELCOME_MESSAGE =
@@ -10,10 +10,37 @@ const briefContent = document.getElementById("brief-content");
 const chatWidget = document.getElementById("chat-widget");
 const chatToggle = document.getElementById("chat-toggle");
 const chatClose = document.getElementById("chat-close");
+const chatNew = document.getElementById("chat-new");
 const chatPanel = document.getElementById("chat-panel");
 const chatLog = document.getElementById("chat-log");
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
+
+// ---- Conversation id (= the backend's LangGraph thread_id) ----
+// Kept in localStorage, not a hardcoded constant, specifically so "New Chat" can swap it for a
+// fresh one - the backend treats whatever string we send as the thread to load/extend, so a new
+// id is all it takes to start a genuinely empty conversation server-side (no backend change
+// needed for this at all).
+
+function getConversationId() {
+  let id = localStorage.getItem(CONVERSATION_ID_KEY);
+  if (!id) {
+    id = "default";
+    localStorage.setItem(CONVERSATION_ID_KEY, id);
+  }
+  return id;
+}
+
+function startNewConversation() {
+  const newId =
+    (window.crypto && crypto.randomUUID && crypto.randomUUID()) ||
+    `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  localStorage.setItem(CONVERSATION_ID_KEY, newId);
+  localStorage.removeItem(HISTORY_KEY);
+  chatLog.innerHTML = "";
+  addMessage("assistant", WELCOME_MESSAGE, { persist: false });
+  chatInput.focus();
+}
 
 // ---- Today's brief ----
 
@@ -99,6 +126,7 @@ chatToggle.addEventListener("click", () => {
   chatPanel.classList.contains("hidden") ? openChat() : closeChat();
 });
 chatClose.addEventListener("click", closeChat);
+chatNew.addEventListener("click", startNewConversation);
 
 // ---- Chat history persistence (client-side only - see README for why there's no
 // server-side /api/chat/history endpoint in v1; the backend already persists the real
@@ -198,7 +226,7 @@ chatForm.addEventListener("submit", async (e) => {
     const res = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: text, conversation_id: CONVERSATION_ID }),
+      body: JSON.stringify({ message: text, conversation_id: getConversationId() }),
     });
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
