@@ -10,6 +10,7 @@ Run with:  uvicorn app.main:app --reload --app-dir backend
 """
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -24,8 +25,12 @@ from app.config import PROJECT_ROOT, settings
 from app.llm.agent import build_agent
 from app.llm.model_factory import get_chat_model
 from app.llm.tools import build_tools
+from app.logging_config import setup_logging
 from app.services.calendar_service import CalendarService
 from app.services.gmail_service import GmailService
+
+setup_logging()  # as early as possible - before any other module logs anything
+logger = logging.getLogger(__name__)
 
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
@@ -36,6 +41,9 @@ async def lifespan(app: FastAPI):
 
     creds = try_get_credentials_silent(settings.google_token_path)
     app.state.google_auth_ok = creds is not None
+    logger.info(
+        "Startup: Google auth %s", "connected" if app.state.google_auth_ok else "needs_auth"
+    )
 
     # SqliteSaver.from_conn_string is a context manager, not a plain constructor - entered once
     # here for the whole app lifetime (not per-request) and exited on shutdown.
@@ -51,13 +59,16 @@ async def lifespan(app: FastAPI):
         app.state.model = model
         app.state.agent = build_agent(model, tools, checkpointer)
         scheduler = start_scheduler(model, calendar_service, gmail_service)
+        logger.info("Startup: agent + daily brief scheduler ready.")
     else:
         app.state.model = None
         app.state.agent = None
+        logger.warning("Startup: no agent built - Google auth incomplete.")
 
     try:
         yield
     finally:
+        logger.info("Shutting down.")
         if scheduler is not None:
             scheduler.shutdown(wait=False)
         checkpointer_cm.__exit__(None, None, None)

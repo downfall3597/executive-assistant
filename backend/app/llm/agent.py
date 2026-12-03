@@ -23,18 +23,34 @@ our use case: a function that returns the system prompt string, re-run on every 
 `wrap_model_call` hook, rather than a bare callable LangGraph invoked directly. Functionally
 identical outcome for us - the prompt is still rebuilt fresh every turn (current date/time + the
 full memory.md content) and still never gets written into the persisted message history.
+
+Two more middleware pieces, added for operational reasons rather than correctness:
+
+- `_log_tool_calls` (`@wrap_tool_call`): every tool call, across all 12 tools, gets logged in
+  this one place - name, arguments, and result (or the exception, re-raised unchanged) - rather
+  than duplicating logging code into every tool function in tools.py.
+- `SummarizationMiddleware`: the frontend always uses `conversation_id="default"` and a page
+  refresh only resets what's rendered client-side (restored from localStorage) - the backend
+  checkpointer's thread for "default" never resets on its own, so without this, every single
+  turn would resend the *entire* conversation history to the model, forever, for as long as the
+  app has ever been used. This middleware caps that: once the thread passes `trigger` messages,
+  it summarizes everything except the most recent `keep` into one message, bounding both the
+  token cost and latency of every future turn regardless of how long the conversation has run.
 """
 from __future__ import annotations
 
 import datetime as dt
+import logging
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import ModelRequest, dynamic_prompt
+from langchain.agents.middleware import ModelRequest, SummarizationMiddleware, dynamic_prompt, wrap_tool_call
 from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
 
 from app.memory.memory_file import read_memory
+
+logger = logging.getLogger(__name__)
 
 SYSTEM_PERSONA = (
     "You are an executive assistant with direct read/write access to the user's Google Calendar "
@@ -65,6 +81,26 @@ def _build_system_prompt(request: ModelRequest) -> str:
     return system_text
 
 
+def _truncate(text: str, limit: int = 300) -> str:
+    text = str(text)
+    return text if len(text) <= limit else text[:limit] + f"... ({len(text)} chars total)"
+
+
+@wrap_tool_call
+def _log_tool_calls(request, handler):
+    call = request.tool_call
+    logger.info("tool call: %s(%s)", call["name"], _truncate(call["args"]))
+    try:
+        result = handler(request)
+    except Exception:
+        logger.exception("tool call failed: %s(%s)", call["name"], _truncate(call["args"]))
+        raise
+    logger.info(
+        "tool result: %s -> %s", call["name"], _truncate(getattr(result, "content", result))
+    )
+    return result
+
+
 def build_agent(
     model: BaseChatModel,
     tools: list,
@@ -73,6 +109,10 @@ def build_agent(
     return create_agent(
         model,
         tools,
-        middleware=[_build_system_prompt],
+        middleware=[
+            _build_system_prompt,
+            _log_tool_calls,
+            SummarizationMiddleware(model, trigger=("messages", 40), keep=("messages", 20)),
+        ],
         checkpointer=checkpointer,
     )

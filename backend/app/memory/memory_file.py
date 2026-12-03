@@ -18,8 +18,11 @@ assistant currently "knows."
 from __future__ import annotations
 
 import datetime as dt
+import logging
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 MEMORY_PATH = settings.db_path.parent / "memory.md"
 
@@ -50,6 +53,7 @@ def append_memory_note(note: str) -> None:
     timestamp = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
     with MEMORY_PATH.open("a", encoding="utf-8") as f:
         f.write(f"- [{timestamp}] {note.strip()}\n")
+    logger.info("Memory note added: %s", note.strip())
 
 
 def rewrite_memory(new_content: str) -> None:
@@ -58,3 +62,4 @@ def rewrite_memory(new_content: str) -> None:
     one call, rather than running a separate extraction+dedup algorithm per item."""
     MEMORY_PATH.parent.mkdir(parents=True, exist_ok=True)
     MEMORY_PATH.write_text(new_content.strip() + "\n", encoding="utf-8")
+    logger.info("Memory file rewritten by daily brief merge (%d chars).", len(new_content))

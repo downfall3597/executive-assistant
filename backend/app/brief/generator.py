@@ -6,6 +6,7 @@ expensive for little benefit over simple metadata signals.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import re
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -16,6 +17,8 @@ from app.llm.message_utils import extract_text
 from app.memory.memory_file import read_memory, rewrite_memory
 from app.services.calendar_service import CalendarService
 from app.services.gmail_service import GmailService
+
+logger = logging.getLogger(__name__)
 
 URGENCY_KEYWORDS = {
     "urgent", "asap", "action required", "deadline", "today", "reminder", "important",
@@ -68,6 +71,7 @@ def _merge_into_memory(model: BaseChatModel, events: list[dict], top_emails: lis
     `remember` tool (app/llm/tools.py), just applied to a batch of Gmail/Calendar data instead
     of one chat turn."""
     if not events and not top_emails:
+        logger.info("Memory merge skipped: no events or flagged emails today.")
         return
 
     existing_memory = read_memory()
@@ -124,6 +128,7 @@ def generate_daily_brief(
     gmail_service: GmailService,
 ) -> dict:
     today = dt.date.today()
+    logger.info("Generating daily brief for %s.", today.isoformat())
     day_start = dt.datetime.combine(today, dt.time.min).astimezone()
     day_end = dt.datetime.combine(today, dt.time.max).astimezone()
 
@@ -132,6 +137,7 @@ def generate_daily_brief(
 
     refs = gmail_service.search_messages("is:unread newer_than:1d", max_results=30)
     emails = [gmail_service.get_message(r["id"]) for r in refs]
+    logger.info("Pulled %d event(s) and %d unread email(s).", len(events), len(emails))
 
     scored = sorted(
         ((_score_email_importance(m, settings.vip_sender_list, todays_contacts), m) for m in emails),
@@ -153,6 +159,7 @@ def generate_daily_brief(
             "VALUES (?, ?, ?, ?, ?)",
             (today.isoformat(), content_markdown, generated_at, len(events), len(emails)),
         )
+    logger.info("Daily brief for %s stored.", today.isoformat())
 
     return {
         "date": today.isoformat(),
