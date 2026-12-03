@@ -183,18 +183,3 @@ existing, and what to leave alone, in one pass, the same way the `remember` tool
 - No production hardening (HTTPS, auth, rate limiting) - this is a local, single-user app bound
   to `localhost`.
 - True permanent Gmail deletion isn't exposed as a tool (see above).
-
-## Troubleshooting
-
-- **"app has not completed verification... access_denied"** - the signed-in Google account isn't
-  on the OAuth consent screen's Test users list (Audience tab), or you're signed into a different
-  account than the one you added.
-- **Refresh token stops working after ~7 days** - expected in Testing publishing status; rerun
-  `python backend/scripts/run_oauth_flow.py`.
-- **`/api/health` shows `needs_auth`** - same fix: rerun the OAuth script (the server never opens
-  a browser itself).
-- **Gemini model name** - `GEMINI_MODEL` in `.env` is a best guess at build time; verify/update
-  current model names with:
-  ```bash
-  python -c "from google import genai; c = genai.Client(api_key='YOUR_KEY'); [print(m.name) for m in c.models.list()]"
-  ```
