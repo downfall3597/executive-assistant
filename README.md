@@ -38,40 +38,11 @@ a database at all — it's the single plain-text file `data/memory.md`.
 ## Project structure
 
 ```
-backend/
-  app/
-    main.py                   FastAPI app; lifespan wires everything together once at startup
-    config.py                 All settings, loaded from .env; normalizes paths to absolute
-    db.py                     SQLite schema for daily_briefs (the only table this app owns)
-    models.py                 Pydantic request/response schemas
-    auth/google_oauth.py      OAuth: interactive flow (scripts) vs silent-only (server)
-    services/
-      calendar_service.py     Calendar CRUD wrapper (list/get/create/update/delete)
-      gmail_service.py        Gmail CRUD wrapper (search/get/send/draft/label/trash)
-    llm/
-      model_factory.py        Returns a LangChain chat model by provider name (Gemini default)
-      tools.py                @tool-wrapped service methods - schemas auto-derived
-      agent.py                Builds the LangGraph agent - see its docstring for the internals
-      message_utils.py        Extracts plain text from provider-specific message content
-    memory/
-      memory_file.py           Read/append/rewrite data/memory.md - no index, no retrieval
-    brief/
-      generator.py              Pulls today's data, scores importance, summarizes via LLM
-      scheduler.py               APScheduler cron (09:00) + startup catch-up
-    api/
-      routes_chat.py / routes_brief.py / routes_health.py
-  scripts/
-    run_oauth_flow.py          One-time interactive Google consent
-    verify_calendar.py         Standalone Calendar CRUD smoke test
-    verify_gmail.py            Standalone Gmail smoke test
-    chat_repl.py                Terminal chat loop against the real agent, no web server
-  requirements.txt
-  .env.example
-frontend/
-  index.html                   Brief card + floating chat widget
-  static/app.js, style.css
-credentials/                   client_secret.json, token.json (gitignored)
-data/                           assistant.db + memory.md (both gitignored - real personal data)
+backend/app/        FastAPI app, Google services, the LangChain agent, memory, the brief job
+backend/scripts/     One-off scripts: OAuth consent, Calendar/Gmail smoke tests, a terminal chat REPL
+frontend/            Plain HTML/JS - brief card + floating chat widget, no build step
+credentials/          client_secret.json, token.json (gitignored)
+data/                 assistant.db, memory.md, app.log (all gitignored - real personal data)
 ```
 
 ## Setup
@@ -124,18 +95,24 @@ Ask it things like:
 - "Send an email to X about Y"
 - "Remember that I prefer afternoon meetings" (it will recall this in later conversations, even new ones)
 
+The 🔄 button in the chat panel header starts a fresh conversation (new thread, cleared log) -
+long-term memory isn't affected, since that's intentionally global rather than per-conversation.
+
 ## How it works
 
-**The agent loop** (`app/llm/agent.py`): `create_react_agent` compiles a small graph implementing
-ReAct (Reason → Act → Observe): an `agent` node calls the model with tools bound; if the response
-has tool calls, a `tools` node executes them against the real Calendar/Gmail services and feeds
-results back; this repeats until the model gives a final answer. No custom "max iterations" -
-LangGraph's own `recursion_limit` bounds it. A `SqliteSaver` checkpointer persists the full
-message state per `thread_id`, which is how a conversation survives across HTTP requests and
-process restarts. The system prompt is rebuilt fresh on every turn (via a callable `prompt`, not a
-static string) so today's actual date/time and relevant memory can be injected without polluting
-the persisted history with a duplicate system message each turn. Full detail is in that file's
-docstring - it's written to double as interview prep.
+**The agent loop** (`app/llm/agent.py`): `create_agent` (`langchain.agents`) compiles a small
+LangGraph `StateGraph` implementing ReAct (Reason → Act → Observe): an `agent` node calls the
+model with tools bound; if the response has tool calls, a `tools` node executes them against the
+real Calendar/Gmail services and feeds results back; this repeats until the model gives a final
+answer. No custom "max iterations" - the graph's own `recursion_limit` bounds it. A `SqliteSaver`
+checkpointer persists the full message state per `thread_id`, which is how a conversation
+survives across HTTP requests and process restarts - and `SummarizationMiddleware` keeps that
+history bounded regardless of how long a single thread runs. The system prompt is rebuilt fresh
+on every turn (via `@dynamic_prompt`, not a static string) so today's actual date/time and the
+current memory.md content get injected without polluting the persisted history with a duplicate
+system message each turn. Every tool call is also logged (name, args, result) via one
+`@wrap_tool_call` middleware. Full detail is in that file's docstring - written to double as
+interview prep.
 
 **Memory** (`app/memory/memory_file.py`): a single plain-text file, `data/memory.md`, with no
 index and no retrieval step at all. Its whole content is read and injected into the system
@@ -167,9 +144,10 @@ existing, and what to leave alone, in one pass, the same way the `remember` tool
 
 ## Design decisions & trade-offs
 
-- **LangGraph's `create_react_agent`, not a hand-rolled loop.** Chosen to demonstrate fluency
+- **`create_agent` (LangChain/LangGraph), not a hand-rolled loop.** Chosen to demonstrate fluency
   with a widely-used framework; the trade-off is needing to actually understand its internals
-  (see "How it works" above) rather than code you wrote line-by-line.
+  (see "How it works" above) rather than code you wrote line-by-line. It's also a moving target -
+  this project migrated once already, off the now-deprecated `langgraph.prebuilt.create_react_agent`.
 - **A plain Markdown file for memory, not a database.** Earlier versions of this used SQLite +
   FTS5 for keyword search over individual facts; that raised its own question (why not a vector
   DB?) and needed a real explanation either way. The simpler design sidesteps the question
@@ -193,8 +171,9 @@ existing, and what to leave alone, in one pass, the same way the `remember` tool
 
 ## Known limitations (out of scope for this version)
 
-- Single hardcoded conversation thread server-side default (`conversation_id="default"`) - no
-  multi-conversation UI.
+- No conversation *switcher* - "New Chat" starts a fresh thread, but there's no UI to list or
+  go back to previous ones (the old history still exists server-side, just unreachable from
+  the frontend).
 - No confirmation step before destructive actions (delete event, trash email, send email execute
   immediately once the model decides to call the tool).
 - No retrieval/search over memory at all - the whole `memory.md` file is read every turn, which

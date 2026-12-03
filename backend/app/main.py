@@ -76,6 +76,22 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Executive Assistant", lifespan=lifespan)
 
+
+@app.middleware("http")
+async def no_cache_for_frontend(request, call_next):
+    """StaticFiles sets an ETag/Last-Modified but no Cache-Control - without one, browsers fall
+    back to heuristic caching and can silently keep serving a stale index.html/app.js/style.css
+    without even a conditional request to check. Harmless for a production app with versioned
+    asset URLs, but actively confusing here: editing the frontend during development can leave a
+    browser tab showing old behavior with no error, because it never re-fetched the file at all.
+    Forcing no-cache on everything non-API makes "did I actually get the latest file" never a
+    question worth debugging."""
+    response = await call_next(request)
+    if not request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return response
+
+
 # API routes registered before the static mount below, so /api/* is matched first.
 app.include_router(routes_health.router)
 app.include_router(routes_chat.router)
