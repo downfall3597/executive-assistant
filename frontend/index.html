@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Executive Assistant</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <main class="app">
+    <h1>Executive Assistant</h1>
+
+    <section id="brief-card" class="brief-card hidden">
+      <h2>Today's Brief</h2>
+      <div id="brief-content"></div>
+    </section>
+
+    <p class="hint">Use the chat bubble in the bottom-right corner to talk to your assistant.</p>
+  </main>
+
+  <!-- Floating chat widget -->
+  <div id="chat-widget" class="chat-widget">
+    <button id="chat-toggle" class="chat-toggle" aria-label="Open chat">
+      <span id="chat-toggle-icon">💬</span>
+    </button>
+
+    <div id="chat-panel" class="chat-panel hidden">
+      <div class="chat-panel-header">
+        <div class="chat-panel-title">
+          <span class="bot-avatar">🤖</span>
+          <span>Executive Assistant</span>
+        </div>
+        <button id="chat-close" class="chat-close" aria-label="Close chat">✕</button>
+      </div>
+
+      <div id="chat-log" class="chat-log"></div>
+
+      <form id="chat-form" class="chat-form">
+        <input id="chat-input" type="text" placeholder="Ask about your calendar or email..." autocomplete="off" />
+        <button type="submit" id="chat-send">Send</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

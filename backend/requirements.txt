@@ -1,0 +1,20 @@
+fastapi
+uvicorn[standard]
+
+# Google APIs
+google-api-python-client
+google-auth
+google-auth-oauthlib
+
+# LLM / agent framework
+langchain-core
+langchain-google-genai
+langgraph
+langgraph-checkpoint-sqlite
+
+# Scheduling
+apscheduler
+
+# Config / misc
+pydantic-settings
+python-dotenv
